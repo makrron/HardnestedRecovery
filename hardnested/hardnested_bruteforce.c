@@ -125,7 +125,7 @@ static uint32_t bf_test_nonce[256];
 static uint8_t bf_test_nonce_2nd_byte[256];
 static uint8_t bf_test_nonce_par[256];
 static uint32_t bucket_count = 0;
-static statelist_t *buckets[128];
+static statelist_t **buckets = NULL;
 static uint32_t keys_found = 0;
 static uint64_t num_keys_tested;
 static uint64_t found_bs_key = 0;
@@ -319,8 +319,24 @@ bool brute_force_bs(float *bf_rate, statelist_t *candidates, uint32_t cuid, uint
     bucket_count = 0;
     for (statelist_t *p = candidates; p != NULL; p = p->next) {
         if (p->states[ODD_STATE] != NULL && p->states[EVEN_STATE] != NULL) {
-            buckets[bucket_count] = p;
             bucket_count++;
+        }
+    }
+
+    if (bucket_count == 0) {
+        return false;
+    }
+
+    buckets = (statelist_t **)malloc(bucket_count * sizeof(statelist_t *));
+    if (buckets == NULL) {
+        PrintAndLogEx(WARNING, "Out of memory error in brute_force_bs. Aborting...");
+        exit(4);
+    }
+
+    uint32_t bucket_idx = 0;
+    for (statelist_t *p = candidates; p != NULL; p = p->next) {
+        if (p->states[ODD_STATE] != NULL && p->states[EVEN_STATE] != NULL) {
+            buckets[bucket_idx++] = p;
         }
     }
 
@@ -355,6 +371,9 @@ bool brute_force_bs(float *bf_rate, statelist_t *candidates, uint32_t cuid, uint
     for (uint32_t i = 0; i < NUM_BRUTE_FORCE_THREADS; i++) {
         pthread_join(threads[i], 0);
     }
+
+    free(buckets);
+    buckets = NULL;
 
     uint64_t elapsed_time = msclock() - start_time;
 

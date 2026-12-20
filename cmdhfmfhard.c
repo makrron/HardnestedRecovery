@@ -750,7 +750,7 @@ static void update_sum_bitarrays(odd_even_t odd_even) {
         }
         for (uint8_t part_sum_a0 = 0; part_sum_a0 < NUM_PART_SUMS; part_sum_a0++) {
             for (uint8_t part_sum_a8 = 0; part_sum_a8 < NUM_PART_SUMS; part_sum_a8++) {
-                part_sum_count[odd_even][part_sum_a0][part_sum_a8] += count_bitarray_AND2(
+                part_sum_count[odd_even][part_sum_a0][part_sum_a8] = count_bitarray_AND2(
                         part_sum_a0_bitarrays[odd_even][part_sum_a0], part_sum_a8_bitarrays[odd_even][part_sum_a8]);
             }
         }
@@ -1173,7 +1173,7 @@ static int simulate_acquire_nonces(uint32_t uid, char* path) {
     hardnested_stage = CHECK_1ST_BYTES;
     bool acquisition_completed = false;
     uint32_t total_num_nonces = 0;
-    float brute_force_depth;
+    float brute_force_depth = (float)(1LL << 47);
     bool reported_suma8 = false;
     bool got_invalid = false;
 
@@ -1220,6 +1220,7 @@ static int simulate_acquire_nonces(uint32_t uid, char* path) {
                 if (got_match == false) {
                     PrintAndLogEx(FAILED, "No match for the First_Byte_Sum (%u), is the card a genuine MFC Ev1? ",
                                   first_byte_Sum);
+                    fclose(fp);
                     return -1;
                 }
 
@@ -1244,6 +1245,7 @@ static int simulate_acquire_nonces(uint32_t uid, char* path) {
                 // something went wrong, wipe nonce memory and skip this nonce
                 if (got_invalid) {
                     hardnested_print_progress(num_acquired_nonces, "Too many invalid nonces", brute_force_depth, 0);
+                    fclose(fp);
                     return -1;
                 }
                 hardnested_print_progress(num_acquired_nonces, "Found invalid nonce! Trying without it...", brute_force_depth, 0);
@@ -1266,8 +1268,7 @@ static int simulate_acquire_nonces(uint32_t uid, char* path) {
         }
     } while (!acquisition_completed);
 
-    time_t end_time = time(NULL);
-
+    fclose(fp);
     return 0;
 }
 
@@ -1480,18 +1481,9 @@ static void add_cached_states(statelist_t *cands, uint16_t part_sum_a0, uint16_t
 
 static void add_matching_states(statelist_t *cands, uint8_t part_sum_a0, uint8_t part_sum_a8, odd_even_t odd_even) {
 
-    const uint32_t worstcase_size = 1 << 20;
-
-    cands->states[odd_even] = (uint32_t *) malloc(sizeof(uint32_t) * worstcase_size);
-    if (cands->states[odd_even] == NULL) {
-        PrintAndLogEx(ERR, "Out of memory error in add_matching_states() - statelist.\n");
-        exit(4);
-    }
-
-    uint32_t *cands_bitarray = (uint32_t *) malloc_bitarray(sizeof(uint32_t) * worstcase_size);
+    uint32_t *cands_bitarray = (uint32_t *) malloc_bitarray(sizeof(uint32_t) * (1 << 19));
     if (cands_bitarray == NULL) {
         PrintAndLogEx(ERR, "Out of memory error in add_matching_states() - bitarray.\n");
-        free(cands->states[odd_even]);
         exit(4);
     }
 
@@ -1501,13 +1493,26 @@ static void add_matching_states(statelist_t *cands, uint8_t part_sum_a0, uint8_t
 
     bitarray_AND4(cands_bitarray, bitarray_a0, bitarray_a8, bitarray_bitflips);
 
-    bitarray_to_list(best_first_bytes[0], cands_bitarray, cands->states[odd_even], &(cands->len[odd_even]), odd_even);
-
-    if (cands->len[odd_even] == 0) {
-        free(cands->states[odd_even]);
+    uint32_t worstcase_size = count_states(cands_bitarray) + 1;
+    if (worstcase_size == 1) {
         cands->states[odd_even] = NULL;
-    } else if (cands->len[odd_even] + 1 < worstcase_size) {
-        cands->states[odd_even] = realloc(cands->states[odd_even], sizeof(uint32_t) * (cands->len[odd_even] + 1));
+        cands->len[odd_even] = 0;
+    } else {
+        cands->states[odd_even] = (uint32_t *) malloc(sizeof(uint32_t) * worstcase_size);
+        if (cands->states[odd_even] == NULL) {
+            PrintAndLogEx(ERR, "Out of memory error in add_matching_states() - statelist.\n");
+            free_bitarray(cands_bitarray);
+            exit(4);
+        }
+
+        bitarray_to_list(best_first_bytes[0], cands_bitarray, cands->states[odd_even], &(cands->len[odd_even]), odd_even);
+
+        if (cands->len[odd_even] == 0) {
+            free(cands->states[odd_even]);
+            cands->states[odd_even] = NULL;
+        } else if (cands->len[odd_even] + 1 < worstcase_size) {
+            cands->states[odd_even] = realloc(cands->states[odd_even], sizeof(uint32_t) * (cands->len[odd_even] + 1));
+        }
     }
     free_bitarray(cands_bitarray);
 
@@ -1557,6 +1562,50 @@ static void add_bitflip_candidates(uint8_t byte) {
         if (candidates1->len[odd_even] + 1 < worstcase_size) {
             candidates1->states[odd_even] = realloc(candidates1->states[odd_even],
                                                     sizeof(uint32_t) * (candidates1->len[odd_even] + 1));
+        }
+    }
+
+    // Split into multiple buckets so all brute-force threads run in parallel and report progress.
+    // candidates1 keeps both base pointers so caller's free(candidates->states[...]) stays valid.
+    uint32_t total_even = candidates1->len[EVEN_STATE];
+    uint32_t total_odd = candidates1->len[ODD_STATE];
+    uint32_t num_chunks = NUM_REDUCTION_WORKING_THREADS * 4;
+    if (total_even > 0 && total_odd > 0 && num_chunks > 1) {
+        if (total_even >= total_odd) {
+            uint32_t max_chunks = (total_even + 63) / 64;
+            if (num_chunks > max_chunks) {
+                num_chunks = max_chunks;
+            }
+            if (num_chunks > 1) {
+                uint32_t chunk_size = (total_even + num_chunks - 1) / num_chunks;
+                uint32_t *even_base = candidates1->states[EVEN_STATE];
+                uint32_t *odd_base = candidates1->states[ODD_STATE];
+                candidates1->len[EVEN_STATE] = chunk_size;
+                for (uint32_t offset = chunk_size; offset < total_even; offset += chunk_size) {
+                    statelist_t *chunk = add_more_candidates();
+                    chunk->states[ODD_STATE] = odd_base;
+                    chunk->len[ODD_STATE] = total_odd;
+                    chunk->states[EVEN_STATE] = even_base + offset;
+                    chunk->len[EVEN_STATE] = (offset + chunk_size <= total_even) ? chunk_size : (total_even - offset);
+                }
+            }
+        } else {
+            if (num_chunks > total_odd) {
+                num_chunks = total_odd;
+            }
+            if (num_chunks > 1) {
+                uint32_t chunk_size = (total_odd + num_chunks - 1) / num_chunks;
+                uint32_t *even_base = candidates1->states[EVEN_STATE];
+                uint32_t *odd_base = candidates1->states[ODD_STATE];
+                candidates1->len[ODD_STATE] = chunk_size;
+                for (uint32_t offset = chunk_size; offset < total_odd; offset += chunk_size) {
+                    statelist_t *chunk = add_more_candidates();
+                    chunk->states[ODD_STATE] = odd_base + offset;
+                    chunk->len[ODD_STATE] = (offset + chunk_size <= total_odd) ? chunk_size : (total_odd - offset);
+                    chunk->states[EVEN_STATE] = even_base;
+                    chunk->len[EVEN_STATE] = total_even;
+                }
+            }
         }
     }
     return;

@@ -242,7 +242,15 @@ uint64_t CRACK_STATES_BITSLICED(uint32_t cuid, uint8_t *best_first_bytes, statel
     bitslice_t *restrict state_p;
     uint64_t key = -1;
     uint64_t bucket_states_tested = 0;
-    uint32_t bucket_size[16384];
+    if (p->len[EVEN_STATE] == 0 || p->len[ODD_STATE] == 0) {
+        return key;
+    }
+    const uint32_t num_blocks = (p->len[EVEN_STATE] - 1) / MAX_BITSLICES + 1;
+    uint32_t *bucket_size = (uint32_t *)calloc(num_blocks, sizeof(uint32_t));
+    if (bucket_size == NULL) {
+        PrintAndLogEx(WARNING, "Out of memory error in brute_force. Aborting...");
+        exit(4);
+    }
     uint32_t bitsliced_blocks = 0;
     uint32_t const *restrict p_even_end = p->states[EVEN_STATE] + p->len[EVEN_STATE];
 #if defined (DEBUG_BRUTE_FORCE)
@@ -251,7 +259,11 @@ uint64_t CRACK_STATES_BITSLICED(uint32_t cuid, uint8_t *best_first_bytes, statel
     uint64_t keys_eliminated[MAX_ELIMINATION_STEP] = {0};
 #endif
 #ifdef DEBUG_KEY_ELIMINATION
-    bool bucket_contains_test_key[(p->len[EVEN_STATE] - 1) / MAX_BITSLICES + 1];
+    bool *bucket_contains_test_key = (bool *)calloc(num_blocks, sizeof(bool));
+    if (bucket_contains_test_key == NULL) {
+        PrintAndLogEx(WARNING, "Out of memory error in brute_force. Aborting...");
+        exit(4);
+    }
 #endif
 
     // constant ones/zeroes
@@ -261,12 +273,12 @@ uint64_t CRACK_STATES_BITSLICED(uint32_t cuid, uint8_t *best_first_bytes, statel
     memset(bs_zeroes.bytes, 0x00, VECTOR_SIZE);
 
     // bitslice all the even states
-    bitslice_t **restrict bitsliced_even_states = (bitslice_t **)calloc(1, ((p->len[EVEN_STATE] - 1) / MAX_BITSLICES + 1) * sizeof(bitslice_t *));
+    bitslice_t **restrict bitsliced_even_states = (bitslice_t **)calloc(num_blocks, sizeof(bitslice_t *));
     if (bitsliced_even_states == NULL) {
         PrintAndLogEx(WARNING, "Out of memory error in brute_force. Aborting...");
         exit(4);
     }
-    bitslice_value_t *restrict bitsliced_even_feedback = malloc_bitslice(((p->len[EVEN_STATE] - 1) / MAX_BITSLICES + 1) * sizeof(bitslice_value_t));
+    bitslice_value_t *restrict bitsliced_even_feedback = malloc_bitslice(num_blocks * sizeof(bitslice_value_t));
     if (bitsliced_even_feedback == NULL) {
         PrintAndLogEx(WARNING, "Out of memory error in brute_force. Aborting...");
         exit(4);
@@ -559,6 +571,10 @@ out:
     }
     free(bitsliced_even_states);
     free_bitslice(bitsliced_even_feedback);
+    free(bucket_size);
+#ifdef DEBUG_KEY_ELIMINATION
+    free(bucket_contains_test_key);
+#endif
     atomic_add(num_keys_tested, bucket_states_tested);
 
 #if defined (DEBUG_BRUTE_FORCE)

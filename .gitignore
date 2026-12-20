@@ -1,9 +1,29 @@
+# C build artifacts
+*.o
+*.d
+*.a
+*.so
+*.out
+hardnested_main
+
+# Runtime / temporary files
+temp_nonces.txt
+
+# Nested log files, dumps, and recovered keys
+.nested.log
+*.log
+*.keys
+*.nfc
+keys_encontradas.txt
+
+# Editor swap and backup files
+*.swp
+*.swo
+*~
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
-
-# C extensions
-*.so
 
 # Distribution / packaging
 bin/
@@ -32,7 +52,3 @@ pip-delete-this-directory.txt
 nosetests.xml
 coverage.xml
 .pytest_cache
-
-# Nested log files, recovered keys
-.nested.log
-*.keys
